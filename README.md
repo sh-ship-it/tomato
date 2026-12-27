@@ -1,35 +1,163 @@
-# Tomato Delivery Backend
+# Tomato
 
-An interview-friendly delivery platform: Express + Postgres + a small React landing page. The HTTP server and dispatch worker run as one deployable service. The database is the source of truth and the dispatch queue, so multiple API requests or worker instances cannot assign the same order twice.
+Tomato is a food delivery backend for orders, restaurants, riders, payments, and live tracking.
+
+## Product preview
+
+![Tomato home page](docs/tomato-home.png)
+
+## Architecture
+
+```text
+Customer / Restaurant / Rider
+            |
+         React UI
+            |
+      Express REST API
+       /       |       \
+  Orders   Dispatch    Payments
+     |       worker        |
+     +-------+------------+
+             |
+        PostgreSQL
+             |
+       SSE live tracking
+```
+
+How it works:
+
+1. A customer creates an order through the API.
+2. The restaurant accepts the order and marks it ready.
+3. The API adds a dispatch job to PostgreSQL.
+4. The background worker finds the nearest available rider.
+5. The rider accepts the offer and sends location updates.
+6. The customer receives order status, rider location, and ETA through SSE.
+
+The database keeps the important rules safe: one order cannot go to two riders, and a rider cannot accept more orders than their capacity.
+
+## APIs
+
+### Authentication
+
+- `POST /api/auth/register` - create a customer, restaurant, or rider
+- `POST /api/auth/login` - receive a JWT token
+
+### Orders
+
+- `POST /api/orders` - create an order with an `Idempotency-Key` header
+- `GET /api/orders/:id` - view an order
+- `POST /api/orders/:id/status` - move an order through its allowed states
+- `GET /api/orders/:id/track` - receive live updates using Server-Sent Events
+
+Order states:
+
+```text
+PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED
+```
+
+Orders can be cancelled from `PLACED` or `ACCEPTED`.
+
+### Riders
+
+- `POST /api/riders/:id/location` - send a GPS update
+- `GET /api/riders/:id/offers` - list rider offers
+- `POST /api/riders/:id/offers/:offerId/accept` - accept an offer
+
+Riders who have not sent a location update for 60 seconds are treated as offline.
+
+### Payments and support
+
+- `POST /api/payments/webhook` - receive a signed `payment.succeeded` event
+- `POST /api/support/ask` - answer order questions using real order data
+- `GET /docs` - open the Swagger API documentation
+
+### Evaluation hook
+
+When `ENABLE_EVAL_ACTORS=true`, this endpoint creates test users and returns their tokens:
+
+```http
+POST /api/eval/actors
+```
+
+```json
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 1,
+  "near": { "lat": 40.7128, "lng": -74.006 },
+  "rider_capacity": 2
+}
+```
 
 ## Run locally
 
-1. Create a Postgres database (Neon works well) and copy `.env.example` to `.env`.
-2. Set `DATABASE_URL` and a production `JWT_SECRET`.
-3. Run `npm install`, then `npm run dev`.
-4. Open `http://localhost:3000` or `http://localhost:3000/docs`.
+You need Node.js and PostgreSQL, or a Neon database URL.
 
-The server creates its tables on startup. For a production deploy, set `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test`, and `ENABLE_EVAL_ACTORS=true` for the evaluator. Build the optional UI with `npm run build`; the same server serves `client/dist`.
-
-For a single-container deploy, use `docker build -t tomato .` followed by `docker run --env-file .env -p 3000:3000 tomato`.
-
-## API flow
-
-Register or use `POST /api/eval/actors` when the eval flag is enabled. Create an order with a unique `Idempotency-Key`. A payment provider calls the signed `POST /api/payments/webhook`; the restaurant can then move `PLACED → ACCEPTED → READY`. `READY` is placed on the database-backed dispatch queue. The worker offers the order to the nearest online rider, the offer expires after 30 seconds, and the rider accepts it with `POST /api/riders/:id/offers/:offerId/accept`. The rider then uses `PICKED_UP → DELIVERED` and sends location pings every five seconds. Customers subscribe to `GET /api/orders/:id/track` as an SSE stream.
-
-All errors have the same shape:
-
-```json
-{ "error": { "code": "ILLEGAL_TRANSITION", "message": "Cannot move order from READY to DELIVERED" } }
+```bash
+npm install
 ```
 
-## Design notes
+Copy `.env.example` to `.env` and set `DATABASE_URL` and `JWT_SECRET`.
 
-- Auth is JWT with `customer`, `restaurant`, `rider`, and `admin` roles.
-- Order creation is idempotent per customer and `Idempotency-Key`.
-- Postgres row locks protect the order and rider during offer acceptance. A unique assignment per order and capacity re-check prevent double assignment and over-capacity riders.
-- Latest rider coordinates live on `riders` for fast nearest-rider queries; `rider_location_history` keeps the audit trail. A rider is eligible only when the last ping is within 60 seconds.
-- The support endpoint uses internal `getOrderTool` and `classifyDelayReason` functions, so answers only contain the persisted order status and a deterministic reason.
-- Payment signatures are HMAC-SHA256 over `<timestamp>.<raw body>` and are time-limited. Event IDs are unique, making retries idempotent.
+Start the API:
 
-See `/docs` for the OpenAPI contract. The public repository requirement must be completed by creating a public GitHub repository and pushing this project after the brief unlocks; this workspace does not have permission to create external repositories.
+```bash
+npm run dev
+```
+
+Open:
+
+```text
+http://localhost:3000
+http://localhost:3000/docs
+```
+
+## Build and production start
+
+Build the React UI:
+
+```bash
+npm run build
+```
+
+Start the production server:
+
+```bash
+npm start
+```
+
+For Render:
+
+```text
+Build Command: npm ci --include=dev && npm run build
+Start Command: npm start
+Health Check Path: /health
+```
+
+Required production variables:
+
+```text
+DATABASE_URL=your-postgres-url
+JWT_SECRET=your-long-random-secret
+PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test
+ENABLE_EVAL_ACTORS=true
+```
+
+## Tech stack
+
+- React - simple frontend
+- Express.js - HTTP API
+- Node.js - server runtime
+- PostgreSQL / Neon - data storage
+- JWT - login and roles
+- Zod - input validation
+- SSE - live order tracking
+- Swagger - API documentation
+- Vite - frontend build
+
+## Future work
+
+- Build full customer, restaurant, and rider dashboards
+- Add Redis for larger dispatch workloads
+- Improve route and ETA calculations
+- Add rate limiting, monitoring, and more race-condition tests
