@@ -1,21 +1,28 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
-import { query } from './db.js';
+import { query, withTransaction } from './db.js';
 import { AppError } from './errors.js';
-
-const secret = () => process.env.JWT_SECRET || 'local-development-secret';
+import { jwtSecret } from './config.js';
 
 export function signToken(user) {
-  return jwt.sign({ sub: user.id, role: user.role, name: user.name }, secret(), { expiresIn: '7d' });
+  return jwt.sign({ sub: user.id, role: user.role, name: user.name }, jwtSecret(), { expiresIn: '7d' });
 }
 
-export function auth(...roles) {
+function readToken(req, allowQueryToken) {
+  const header = req.get('authorization') || '';
+  if (header.startsWith('Bearer ')) return header.slice(7);
+  if (!allowQueryToken) return '';
+  const queryToken = req.query?.access_token || req.query?.token;
+  return typeof queryToken === 'string' ? queryToken : '';
+}
+
+function authenticate({ roles, allowQueryToken }) {
   return async (req, res, next) => {
     try {
-      const header = req.get('authorization') || '';
-      if (!header.startsWith('Bearer ')) throw new AppError(401, 'UNAUTHORIZED', 'Bearer token required');
-      const payload = jwt.verify(header.slice(7), secret());
+      const token = readToken(req, allowQueryToken);
+      if (!token) throw new AppError(401, 'UNAUTHORIZED', 'Bearer token required');
+      const payload = jwt.verify(token, jwtSecret());
       const { rows } = await query('SELECT id, name, email, role FROM users WHERE id = $1', [payload.sub]);
       if (!rows[0]) throw new AppError(401, 'UNAUTHORIZED', 'User no longer exists');
       if (roles.length && !roles.includes(rows[0].role)) throw new AppError(403, 'FORBIDDEN', 'Insufficient role');
@@ -30,14 +37,26 @@ export function auth(...roles) {
   };
 }
 
-export async function createUser({ name, email, password, role }) {
+export function auth(...roles) {
+  return authenticate({ roles, allowQueryToken: false });
+}
+
+export function authWithQueryToken(...roles) {
+  return authenticate({ roles, allowQueryToken: true });
+}
+
+export async function createUser({ name, email, password, role, lat, lng }) {
   const id = crypto.randomUUID();
   const passwordHash = await bcrypt.hash(password, 10);
-  const { rows } = await query(
-    'INSERT INTO users(id, name, email, password_hash, role) VALUES($1,$2,$3,$4,$5) RETURNING id, name, email, role',
-    [id, name, email.toLowerCase(), passwordHash, role]
-  );
-  if (role === 'rider') await query('INSERT INTO riders(id) VALUES($1)', [id]);
-  if (role === 'restaurant') await query('INSERT INTO restaurants(id) VALUES($1)', [id]);
-  return rows[0];
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(
+      'INSERT INTO users(id, name, email, password_hash, role) VALUES($1,$2,$3,$4,$5) RETURNING id, name, email, role',
+      [id, name, email.toLowerCase(), passwordHash, role]
+    );
+    if (role === 'rider') await client.query('INSERT INTO riders(id) VALUES($1)', [id]);
+    if (role === 'restaurant') {
+      await client.query('INSERT INTO restaurants(id, lat, lng) VALUES($1,$2,$3)', [id, lat ?? null, lng ?? null]);
+    }
+    return rows[0];
+  });
 }

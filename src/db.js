@@ -56,8 +56,8 @@ export async function migrate() {
     );
     CREATE TABLE IF NOT EXISTS restaurants (
       id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      lat DOUBLE PRECISION NOT NULL DEFAULT 0,
-      lng DOUBLE PRECISION NOT NULL DEFAULT 0,
+      lat DOUBLE PRECISION,
+      lng DOUBLE PRECISION,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE TABLE IF NOT EXISTS orders (
@@ -123,5 +123,21 @@ export async function migrate() {
       payload JSONB NOT NULL,
       received_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'restaurants'
+          AND column_name = 'lat'
+          AND column_default IS NOT NULL
+      ) THEN
+        UPDATE restaurants SET lat = NULL, lng = NULL WHERE lat = 0 AND lng = 0;
+      END IF;
+    END $$;
+    ALTER TABLE restaurants ALTER COLUMN lat DROP NOT NULL;
+    ALTER TABLE restaurants ALTER COLUMN lng DROP NOT NULL;
+    ALTER TABLE restaurants ALTER COLUMN lat DROP DEFAULT;
+    ALTER TABLE restaurants ALTER COLUMN lng DROP DEFAULT;
   `);
 }

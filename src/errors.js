@@ -17,14 +17,22 @@ export function asyncHandler(handler) {
 
 export function errorHandler(error, req, res, next) {
   if (res.headersSent) return next(error);
-  const status = error.status || (error.name === 'ZodError' ? 400 : 500);
+  const isAppError = error instanceof AppError;
+  const isZodError = error.name === 'ZodError';
+  const status = error.status || (isZodError ? 400 : 500);
   const body = {
     error: {
-      code: error.code || (error.name === 'ZodError' ? 'VALIDATION_ERROR' : 'INTERNAL_ERROR'),
-      message: error.name === 'ZodError' ? 'Request validation failed' : (error.message || 'Internal server error')
+      code: error.code || (isZodError ? 'VALIDATION_ERROR' : 'INTERNAL_ERROR'),
+      message: isZodError
+        ? 'Request validation failed'
+        : isAppError
+          ? error.message
+          : status >= 500
+            ? 'Internal server error'
+            : (error.message || 'Internal server error')
     }
   };
-  if (error.name === 'ZodError') body.error.details = error.issues;
+  if (isZodError) body.error.details = error.issues;
   else if (error.details !== undefined) body.error.details = error.details;
   if (status >= 500) console.error(error);
   res.status(status).json(body);
